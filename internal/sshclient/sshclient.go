@@ -62,7 +62,8 @@ func (d *Dialer) connect(cfg config.Host, knownHostsPath string) (*Client, error
 	}
 
 	log := d.log.With(zap.String("host", cfg.Name))
-	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	// OpenSSH writes known_hosts names in lowercase; the match is case-sensitive
+	addr := net.JoinHostPort(strings.ToLower(cfg.Host), strconv.Itoa(cfg.Port))
 	log.Debug("dialing", zap.String("addr", addr), zap.String("user", cfg.User))
 	conn, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
 		User:            cfg.User,
@@ -77,7 +78,7 @@ func (d *Dialer) connect(cfg config.Host, knownHostsPath string) (*Client, error
 		var keyErr *knownhosts.KeyError
 		if errors.As(err, &keyErr) {
 			if len(keyErr.Want) == 0 {
-				return nil, fmt.Errorf("%s is not in known_hosts; connect once with `ssh %s@%s` to add it", addr, cfg.User, cfg.Host)
+				return nil, fmt.Errorf("%s is not in known_hosts; connect once with `ssh -p %d %s@%s` to add it", addr, cfg.Port, cfg.User, cfg.Host)
 			}
 			return nil, fmt.Errorf("host key mismatch for %s: %w", addr, err)
 		}

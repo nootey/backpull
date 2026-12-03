@@ -265,6 +265,30 @@ func TestConnectUnknownHost(t *testing.T) {
 	if !strings.Contains(err.Error(), "known_hosts") {
 		t.Errorf("error = %q, want it to mention known_hosts", err.Error())
 	}
+	cfg := srv.hostConfig(t)
+	want := "ssh -p " + strconv.Itoa(cfg.Port) + " "
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want the hint to contain %q", err.Error(), want)
+	}
+}
+
+func TestConnectHostNameCaseInsensitive(t *testing.T) {
+	srv := newTestServer(t)
+	cfg := srv.hostConfig(t)
+
+	kh :=filepath.Join(t.TempDir(), "known_hosts")
+	addr := net.JoinHostPort("localhost", strconv.Itoa(cfg.Port))
+	line := knownhosts.Line([]string{addr}, srv.hostSigners[0].PublicKey())
+	if err := os.WriteFile(kh, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Host = "LocalHost"
+	client, err := NewDialer(zap.NewNop()).connect(cfg, kh)
+	if err != nil {
+		t.Fatalf("connect to %s with %s in known_hosts: %v", cfg.Host, addr, err)
+	}
+	_ = client.Close()
 }
 
 func TestConnectHostKeyMismatch(t *testing.T) {
