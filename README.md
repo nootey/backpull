@@ -76,6 +76,16 @@ jobs:
     output: appdb.sql
 ```
 
+`host` can also be a name. A device that gets its address from DHCP has no
+fixed IP, so use its mDNS name, for example `router.local`. The name is
+resolved again at each run. Host keys are checked against the name, not the IP,
+so a new address does not fail the check. Add the name to `known_hosts` once
+with `ssh -p <port> <user>@<name>`.
+
+On Linux, `.local` names need nss-mdns and a cgo build. `go build` and `go run`
+use cgo when a C compiler is installed. A build with `CGO_ENABLED=0` cannot
+resolve `.local` names.
+
 The `ssh` block from older versions is replaced by `hosts`. A config that still
 has it is rejected with an error that says so.
 

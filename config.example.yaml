@@ -1,7 +1,7 @@
 # SSH servers that remote jobs run on; omit entirely if every job is local
 hosts:
   - name: <HOST-NAME> # jobs refer to the host by this name
-    host: <IP>
+    host: <IP> # or a name; use an mDNS name (<NAME>.local) for a DHCP device (see README)
     user: <USER>
     port: 22 # default: 22
     key_file: ~/.ssh/id_ed25519 # omit to use ssh-agent
