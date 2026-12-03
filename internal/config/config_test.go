@@ -9,11 +9,12 @@ import (
 )
 
 const validYAML = `
-ssh:
-  host: server.example.com
-  user: deploy
-  port: 2222
-  key_file: ~/.ssh/id_ed25519
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
+    port: 2222
+    key_file: ~/.ssh/id_ed25519
 
 log:
   level: debug
@@ -22,14 +23,17 @@ destination: D:/backups
 
 jobs:
   - name: postgres
+    host: server
     command: docker exec postgres pg_dump -U app appdb
     output: appdb.sql
 
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 
   - name: grafana
+    host: server
     command: docker run --rm -v grafana-data:/data alpine tar -czf - -C /data .
     output: grafana-data.tar.gz
 `
@@ -40,17 +44,24 @@ func TestParseValid(t *testing.T) {
 		t.Fatalf("Parse returned error: %v", err)
 	}
 
-	if cfg.SSH.Host != "server.example.com" {
-		t.Errorf("SSH.Host = %q, want %q", cfg.SSH.Host, "server.example.com")
+	if len(cfg.Hosts) != 1 {
+		t.Fatalf("len(Hosts) = %d, want 1", len(cfg.Hosts))
 	}
-	if cfg.SSH.User != "deploy" {
-		t.Errorf("SSH.User = %q, want %q", cfg.SSH.User, "deploy")
+	h := cfg.Hosts[0]
+	if h.Name != "server" {
+		t.Errorf("Hosts[0].Name = %q, want %q", h.Name, "server")
 	}
-	if cfg.SSH.Port != 2222 {
-		t.Errorf("SSH.Port = %d, want 2222", cfg.SSH.Port)
+	if h.Host != "server.example.com" {
+		t.Errorf("Hosts[0].Host = %q, want %q", h.Host, "server.example.com")
 	}
-	if cfg.SSH.KeyFile != "~/.ssh/id_ed25519" {
-		t.Errorf("SSH.KeyFile = %q, want %q", cfg.SSH.KeyFile, "~/.ssh/id_ed25519")
+	if h.User != "deploy" {
+		t.Errorf("Hosts[0].User = %q, want %q", h.User, "deploy")
+	}
+	if h.Port != 2222 {
+		t.Errorf("Hosts[0].Port = %d, want 2222", h.Port)
+	}
+	if h.KeyFile != "~/.ssh/id_ed25519" {
+		t.Errorf("Hosts[0].KeyFile = %q, want %q", h.KeyFile, "~/.ssh/id_ed25519")
 	}
 	if cfg.Log.Level != "debug" {
 		t.Errorf("Log.Level = %q, want %q", cfg.Log.Level, "debug")
@@ -63,19 +74,70 @@ func TestParseValid(t *testing.T) {
 	}
 
 	j := cfg.Jobs[0]
-	if j.Name != "postgres" || j.Command != "docker exec postgres pg_dump -U app appdb" || j.Output != "appdb.sql" {
+	if j.Name != "postgres" || j.Host != "server" || j.Command != "docker exec postgres pg_dump -U app appdb" || j.Output != "appdb.sql" {
 		t.Errorf("unexpected job: %+v", j)
+	}
+}
+
+func TestParseMultipleHosts(t *testing.T) {
+	yaml := `
+hosts:
+  - name: web
+    host: 10.0.0.5
+    user: deploy
+  - name: db
+    host: 10.0.0.6
+    user: backup
+    port: 2222
+destination: /backups
+jobs:
+  - name: postgres
+    host: db
+    command: docker exec postgres pg_dump -U app appdb
+    output: appdb.sql
+  - name: caddy
+    host: web
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+  - name: notes
+    host: local
+    command: tar -czf - -C /home/user/documents notes
+    output: notes.tar.gz
+`
+	cfg, err := Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("Parse returned error: %v", err)
+	}
+	if len(cfg.Hosts) != 2 {
+		t.Fatalf("len(Hosts) = %d, want 2", len(cfg.Hosts))
+	}
+	if got := cfg.Hosts[0].Port; got != 22 {
+		t.Errorf("Hosts[0].Port = %d, want default 22", got)
+	}
+	if got := cfg.Hosts[1].Port; got != 2222 {
+		t.Errorf("Hosts[1].Port = %d, want 2222", got)
+	}
+	if got := cfg.Jobs[0].Host; got != "db" {
+		t.Errorf("Jobs[0].Host = %q, want %q", got, "db")
+	}
+	if got := cfg.Jobs[1].Host; got != "web" {
+		t.Errorf("Jobs[1].Host = %q, want %q", got, "web")
+	}
+	if got := cfg.Jobs[2].Host; got != LocalHost {
+		t.Errorf("Jobs[2].Host = %q, want %q", got, LocalHost)
 	}
 }
 
 func TestParseDefaultPort(t *testing.T) {
 	yaml := `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `
@@ -83,23 +145,26 @@ jobs:
 	if err != nil {
 		t.Fatalf("Parse returned error: %v", err)
 	}
-	if cfg.SSH.Port != 22 {
-		t.Errorf("SSH.Port = %d, want default 22", cfg.SSH.Port)
+	if cfg.Hosts[0].Port != 22 {
+		t.Errorf("Hosts[0].Port = %d, want default 22", cfg.Hosts[0].Port)
 	}
 }
 
 func TestParseJobTimeout(t *testing.T) {
 	yaml := `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: postgres
+    host: server
     command: docker exec postgres pg_dump -U app appdb
     output: appdb.sql
     timeout: 30m
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `
@@ -117,27 +182,33 @@ jobs:
 
 func TestParseJobOutputDir(t *testing.T) {
 	yaml := `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: wealth-warden
+    host: server
     command: docker exec wealth-warden-db-1 pg_dump -U postgres wealth_warden
     output: "{date}.sql"
     output_dir: H:\_backup\_current\wealth_warden
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
   - name: wealth-warden-alt
+    host: server
     command: docker exec wealth-warden-db-1 pg_dump -U postgres wealth_warden
     output: "{date}.sql"
     output_dir: H:\_backup\_alt\wealth_warden
   - name: homepage
+    host: server
     command: tar -czf - -C ~/services/homepage config data docker-compose.yml
     output: "{date}.tar.gz"
     output_dir: /backups/{year}/homepage
   - name: obsidian
+    host: server
     command: tar -czf - -C ~/Documents/obsidian "Main vault"
     output: "{month}.tar.gz"
     output_dir: /backups/{year}/obsidian
@@ -163,17 +234,20 @@ jobs:
 
 func TestParseOutputPath(t *testing.T) {
 	yaml := `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 output_path: /mnt/hdd/_backup
 jobs:
   - name: wealth-warden
+    host: server
     command: docker exec wealth-warden-db-1 pg_dump -U postgres wealth_warden
     output: "{date}.sql"
     output_dir: "{output_path}/wealth_warden/{year}"
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
     output_dir: /backups/caddy
@@ -200,16 +274,19 @@ jobs:
 
 func TestParseJobManual(t *testing.T) {
 	yaml := `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: nextcloud-data
+    host: server
     command: tar -czf - -C ~/services/nextcloud data
     output: nextcloud-data.tar.gz
     manual: true
   - name: nextcloud-db
+    host: server
     command: docker exec nextcloud-db mysqldump -u root nextcloud
     output: nextcloud-db.sql
 `
@@ -231,30 +308,18 @@ destination: /backups
 output_path: /mnt/hdd/_backup
 jobs:
   - name: notes
-    local: true
+    host: local
     command: tar -czf - -C /home/user/documents notes
     output: "{date}.tar.gz"
     output_dir: "{output_path}/notes/{year}"
 `
-	// a config of only local jobs never connects, so ssh may be omitted
+	// a config of only local jobs never connects, so hosts may be omitted
 	cfg, err := Parse([]byte(yaml))
 	if err != nil {
 		t.Fatalf("Parse returned error: %v", err)
 	}
-	if !cfg.Jobs[0].Local {
-		t.Errorf("Jobs[0].Local = false, want true")
-	}
-	if HasRemoteJobs(cfg.Jobs) {
-		t.Errorf("HasRemoteJobs = true, want false for an all-local config")
-	}
-}
-
-func TestHasRemoteJobs(t *testing.T) {
-	if !HasRemoteJobs([]Job{{Name: "notes", Local: true}, {Name: "db"}}) {
-		t.Errorf("HasRemoteJobs = false, want true when one job is remote")
-	}
-	if HasRemoteJobs(nil) {
-		t.Errorf("HasRemoteJobs(nil) = true, want false")
+	if got := cfg.Jobs[0].Host; got != LocalHost {
+		t.Errorf("Jobs[0].Host = %q, want %q", got, LocalHost)
 	}
 }
 
@@ -265,9 +330,10 @@ func TestParseErrors(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "missing ssh host",
+			name: "legacy ssh block",
 			yaml: `
 ssh:
+  host: server.example.com
   user: deploy
 destination: /backups
 jobs:
@@ -275,10 +341,106 @@ jobs:
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `,
-			wantErr: "ssh.host",
+			wantErr: "the ssh block was replaced by hosts",
 		},
 		{
-			name: "ssh omitted but a job is remote",
+			name: "missing host name",
+			yaml: `
+hosts:
+  - host: server.example.com
+    user: deploy
+destination: /backups
+jobs:
+  - name: caddy
+    host: server
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: "hosts[0]: name is required",
+		},
+		{
+			name: "duplicate host names",
+			yaml: `
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
+  - name: server
+    host: other.example.com
+    user: deploy
+destination: /backups
+jobs:
+  - name: caddy
+    host: server
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: `duplicate host name "server"`,
+		},
+		{
+			name: "missing host address",
+			yaml: `
+hosts:
+  - name: server
+    user: deploy
+destination: /backups
+jobs:
+  - name: caddy
+    host: server
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: `host "server": host is required`,
+		},
+		{
+			name: "job without host",
+			yaml: `
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
+destination: /backups
+jobs:
+  - name: caddy
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: `job "caddy": host is required`,
+		},
+		{
+			name: "hosts omitted but a job is remote",
+			yaml: `
+destination: /backups
+jobs:
+  - name: notes
+    host: local
+    command: tar -czf - -C /home/user/documents notes
+    output: notes.tar.gz
+  - name: caddy
+    host: server
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: `job "caddy": host "server" is not in hosts`,
+		},
+		{
+			name: "unknown host",
+			yaml: `
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
+destination: /backups
+jobs:
+  - name: caddy
+    host: nope
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: `job "caddy": host "nope" is not in hosts`,
+		},
+		{
+			name: "legacy local field",
 			yaml: `
 destination: /backups
 jobs:
@@ -286,63 +448,84 @@ jobs:
     local: true
     command: tar -czf - -C /home/user/documents notes
     output: notes.tar.gz
-  - name: caddy
-    command: tar -czf - -C /srv/caddy .
-    output: caddy.tar.gz
 `,
-			wantErr: "ssh.host",
+			wantErr: `job "notes": local was replaced by host: local`,
 		},
 		{
-			name: "missing ssh user",
+			name: "host named local",
 			yaml: `
-ssh:
-  host: server.example.com
+hosts:
+  - name: local
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: local
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `,
-			wantErr: "ssh.user",
+			wantErr: `hosts[0]: name "local" is reserved for local jobs`,
+		},
+		{
+			name: "missing host user",
+			yaml: `
+hosts:
+  - name: server
+    host: server.example.com
+destination: /backups
+jobs:
+  - name: caddy
+    host: server
+    command: tar -czf - -C /srv/caddy .
+    output: caddy.tar.gz
+`,
+			wantErr: `host "server": user is required`,
 		},
 		{
 			name: "port out of range",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
-  port: 70000
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
+    port: 70000
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `,
-			wantErr: "ssh.port",
+			wantErr: `host "server": port`,
 		},
 		{
 			name: "negative port",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
-  port: -1
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
+    port: -1
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `,
-			wantErr: "ssh.port",
+			wantErr: `host "server": port`,
 		},
 		{
 			name: "missing destination",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
 `,
@@ -351,9 +534,10 @@ jobs:
 		{
 			name: "no jobs",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs: []
 `,
@@ -362,9 +546,10 @@ jobs: []
 		{
 			name: "missing jobs key",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 `,
 			wantErr: "jobs",
@@ -372,9 +557,10 @@ destination: /backups
 		{
 			name: "missing job name",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - command: tar -czf - -C /srv/caddy .
@@ -385,15 +571,18 @@ jobs:
 		{
 			name: "duplicate job names",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
   - name: caddy
+    host: server
     command: tar -czf - -C /etc/caddy .
     output: caddy-etc.tar.gz
 `,
@@ -402,12 +591,14 @@ jobs:
 		{
 			name: "missing command",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     output: caddy.tar.gz
 `,
 			wantErr: `job "caddy": command is required`,
@@ -415,12 +606,14 @@ jobs:
 		{
 			name: "missing output",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
 `,
 			wantErr: `job "caddy": output is required`,
@@ -428,12 +621,14 @@ jobs:
 		{
 			name: "output is a path",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: ../caddy.tar.gz
 `,
@@ -442,12 +637,14 @@ jobs:
 		{
 			name: "unknown placeholder in output",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: "{daet}.tar.gz"
 `,
@@ -456,12 +653,14 @@ jobs:
 		{
 			name: "unknown placeholder in output_dir",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
     output_dir: /backups/{decade}/caddy
@@ -471,12 +670,14 @@ jobs:
 		{
 			name: "output_path used but not set",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
     output_dir: "{output_path}/caddy"
@@ -486,13 +687,15 @@ jobs:
 		{
 			name: "output_path in output",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 output_path: /mnt/hdd/_backup
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: "{output_path}.tar.gz"
 `,
@@ -501,16 +704,19 @@ jobs:
 		{
 			name: "duplicate output_dir path",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: wealth-warden
+    host: server
     command: docker exec wealth-warden-db-1 pg_dump -U postgres wealth_warden
     output: "{date}.sql"
     output_dir: /backups/current
   - name: wealth-warden-again
+    host: server
     command: docker exec wealth-warden-db-1 pg_dump -U postgres wealth_warden
     output: "{date}.sql"
     output_dir: /backups/current
@@ -520,12 +726,14 @@ jobs:
 		{
 			name: "negative timeout",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
     timeout: -5m
@@ -535,12 +743,14 @@ jobs:
 		{
 			name: "timeout over maximum",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
     timeout: 13h
@@ -550,12 +760,14 @@ jobs:
 		{
 			name: "unparseable timeout",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     output: caddy.tar.gz
     timeout: fast
@@ -565,12 +777,14 @@ jobs:
 		{
 			name: "unknown key",
 			yaml: `
-ssh:
-  host: server.example.com
-  user: deploy
+hosts:
+  - name: server
+    host: server.example.com
+    user: deploy
 destination: /backups
 jobs:
   - name: caddy
+    host: server
     command: tar -czf - -C /srv/caddy .
     outputt: caddy.tar.gz
 `,
@@ -578,7 +792,7 @@ jobs:
 		},
 		{
 			name:    "invalid yaml syntax",
-			yaml:    "ssh: [unclosed",
+			yaml:    "hosts: [unclosed",
 			wantErr: "yaml",
 		},
 	}

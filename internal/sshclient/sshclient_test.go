@@ -161,7 +161,7 @@ func runFakeCommand(cmd string, ch ssh.Channel) uint32 {
 	return 127
 }
 
-func (s *testServer) sshConfig(t *testing.T) config.SSH {
+func (s *testServer) hostConfig(t *testing.T) config.Host {
 	t.Helper()
 	host, portStr, err := net.SplitHostPort(s.addr)
 	if err != nil {
@@ -171,12 +171,12 @@ func (s *testServer) sshConfig(t *testing.T) config.SSH {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return config.SSH{Host: host, User: "test", Port: port, KeyFile: s.keyPath}
+	return config.Host{Name: "test", Host: host, User: "test", Port: port, KeyFile: s.keyPath}
 }
 
 func dialTestServer(t *testing.T, srv *testServer) *Client {
 	t.Helper()
-	c, err := connect(zap.NewNop(), srv.sshConfig(t), srv.knownHosts)
+	c, err := NewDialer(zap.NewNop()).connect(srv.hostConfig(t), srv.knownHosts)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestConnectSingleKnownHostKeyType(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			c, err := connect(zap.NewNop(), srv.sshConfig(t), kh)
+			c, err := NewDialer(zap.NewNop()).connect(srv.hostConfig(t), kh)
 			if err != nil {
 				t.Fatalf("connect with only %s in known_hosts: %v", alg, err)
 			}
@@ -258,7 +258,7 @@ func TestConnectUnknownHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := connect(zap.NewNop(), srv.sshConfig(t), empty)
+	_, err := NewDialer(zap.NewNop()).connect(srv.hostConfig(t), empty)
 	if err == nil {
 		t.Fatal("connect succeeded, want unknown host error")
 	}
@@ -284,7 +284,7 @@ func TestConnectHostKeyMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = connect(zap.NewNop(), srv.sshConfig(t), bad)
+	_, err = NewDialer(zap.NewNop()).connect(srv.hostConfig(t), bad)
 	if err == nil {
 		t.Fatal("connect succeeded, want host key mismatch error")
 	}
@@ -315,12 +315,12 @@ func stubPassphrase(t *testing.T, fn func(path string) ([]byte, error)) {
 
 func TestConnectPassphrasePrompt(t *testing.T) {
 	srv := newTestServer(t)
-	cfg := srv.sshConfig(t)
+	cfg := srv.hostConfig(t)
 	cfg.KeyFile = writeEncryptedKey(t, srv.clientKey, "secret")
 
 	stubPassphrase(t, func(path string) ([]byte, error) { return []byte("secret"), nil })
 
-	c, err := connect(zap.NewNop(), cfg, srv.knownHosts)
+	c, err := NewDialer(zap.NewNop()).connect(cfg, srv.knownHosts)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -335,14 +335,40 @@ func TestConnectPassphrasePrompt(t *testing.T) {
 	}
 }
 
+func TestConnectSharedKeyAsksPassphraseOnce(t *testing.T) {
+	srv := newTestServer(t)
+	cfg := srv.hostConfig(t)
+	cfg.KeyFile = writeEncryptedKey(t, srv.clientKey, "secret")
+
+	prompts := 0
+	stubPassphrase(t, func(path string) ([]byte, error) {
+		prompts++
+		return []byte("secret"), nil
+	})
+
+	// two hosts that share one key_file, connected by the same dialer
+	d := NewDialer(zap.NewNop())
+	for _, name := range []string{"web", "db"} {
+		cfg.Name = name
+		c, err := d.connect(cfg, srv.knownHosts)
+		if err != nil {
+			t.Fatalf("connect %s: %v", name, err)
+		}
+		_ = c.Close()
+	}
+	if prompts != 1 {
+		t.Errorf("passphrase asked %d times, want 1", prompts)
+	}
+}
+
 func TestConnectWrongPassphrase(t *testing.T) {
 	srv := newTestServer(t)
-	cfg := srv.sshConfig(t)
+	cfg := srv.hostConfig(t)
 	cfg.KeyFile = writeEncryptedKey(t, srv.clientKey, "secret")
 
 	stubPassphrase(t, func(path string) ([]byte, error) { return []byte("wrong"), nil })
 
-	_, err := connect(zap.NewNop(), cfg, srv.knownHosts)
+	_, err := NewDialer(zap.NewNop()).connect(cfg, srv.knownHosts)
 	if err == nil {
 		t.Fatal("connect succeeded, want decrypt error")
 	}
@@ -353,12 +379,12 @@ func TestConnectWrongPassphrase(t *testing.T) {
 
 func TestConnectPassphrasePromptUnavailable(t *testing.T) {
 	srv := newTestServer(t)
-	cfg := srv.sshConfig(t)
+	cfg := srv.hostConfig(t)
 	cfg.KeyFile = writeEncryptedKey(t, srv.clientKey, "secret")
 
 	stubPassphrase(t, func(path string) ([]byte, error) { return nil, errors.New("no terminal") })
 
-	_, err := connect(zap.NewNop(), cfg, srv.knownHosts)
+	_, err := NewDialer(zap.NewNop()).connect(cfg, srv.knownHosts)
 	if err == nil {
 		t.Fatal("connect succeeded, want passphrase error")
 	}
@@ -369,10 +395,10 @@ func TestConnectPassphrasePromptUnavailable(t *testing.T) {
 
 func TestConnectMissingKeyFile(t *testing.T) {
 	srv := newTestServer(t)
-	cfg := srv.sshConfig(t)
+	cfg := srv.hostConfig(t)
 	cfg.KeyFile = filepath.Join(t.TempDir(), "nope")
 
-	_, err := connect(zap.NewNop(), cfg, srv.knownHosts)
+	_, err := NewDialer(zap.NewNop()).connect(cfg, srv.knownHosts)
 	if err == nil {
 		t.Fatal("connect succeeded, want missing key error")
 	}

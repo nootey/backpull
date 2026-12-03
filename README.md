@@ -5,7 +5,7 @@ the output of those commands to files on the local machine.
 
 Each job in the config is one command. Command output is captured into a local
 file. What the command does does not matter. It runs, and the bytes are stored.
-Jobs run on the remote host by default. Set `local: true` to run a job on this
+Each job runs on the host it names. Set `host: local` to run a job on this
 machine.
 
 Use cases:
@@ -13,9 +13,9 @@ Use cases:
 - Database dumps. Run `pg_dump` or `mysqldump` in a Docker container with `docker exec`.
 - Config and data directories. Run `tar -czf -` on a directory on the server.
 - Docker named volumes. Run `docker run --rm -v vol:/data alpine tar -czf - -C /data .`
-- Local directories. A `local: true` job writes a tar of a local directory to a backup drive.
+- Local directories. A `host: local` job writes a tar of a local directory to a backup drive.
 
-OS independent. The remote host needs SSH and the tools that the commands call.
+OS independent. Each remote host needs SSH and the tools that the commands call.
 
 ## Usage
 
@@ -51,20 +51,55 @@ Commands are defined in `config.yaml`, you must create your own.
 unique `name`, a `command` and an `output` filename. The correct file extension
 cannot be guessed, so they must be provided.
 
+### Hosts
+
+The `hosts` list holds the SSH servers. Each host needs a unique `name`, a
+`host` address and a `user`. `port` defaults to 22. The name `local` is
+reserved for local jobs.
+
+Each job names where it runs with `host`. This is required on every job, also
+when there is only one host.
+
+```yaml
+hosts:
+  - name: web
+    host: 10.0.0.5
+    user: deploy
+  - name: db
+    host: 10.0.0.6
+    user: deploy
+
+jobs:
+  - name: postgres
+    host: db
+    command: docker exec postgres pg_dump -U app appdb
+    output: appdb.sql
+```
+
+The `ssh` block from older versions is replaced by `hosts`. A config that still
+has it is rejected with an error that says so.
+
 ### Local jobs
 
-A job with `local: true` runs on this machine, not on the server. The other
-fields do not change.
+A job with `host: local` runs on this machine, not on a host. The other fields
+do not change.
 
-The `ssh` block is not necessary if all jobs are local. A connection is made
-only when a selected job is remote. Thus `-only notes` does not use the network.
+The `local: true` field from older versions is replaced by `host: local`. A
+config that still has it is rejected with an error that says so.
+
+The `hosts` list is not necessary if all jobs are local. A connection is made
+only to the hosts that the selected jobs use. Thus `-only notes` does not use
+the network.
 
 ## How it works
 
-- One SSH connection per run. The connection goes to `host:port`.
-  Authentication uses `key_file`. If the `key_file` is not set, the ssh-agent is
-  used. This includes the Windows OpenSSH agent. One session per job is opened
-  on that connection.
+- One SSH connection per host. All connections are made before the first job
+  starts, so passphrase prompts come at the start of the run. Authentication
+  uses `key_file`. If the `key_file` is not set, the ssh-agent is used. This
+  includes the Windows OpenSSH agent. Hosts that share a `key_file` ask for its
+  passphrase once. One session per job is opened on the connection of its host.
+- A host that cannot connect fails only its own jobs. The other hosts and the
+  local jobs still run.
 - Host keys are verified against `~/.ssh/known_hosts`. Unknown hosts are
   rejected.
 - Commands run without changes. Each command goes to a shell exactly written.
