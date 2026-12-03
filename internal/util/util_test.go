@@ -113,3 +113,27 @@ func TestFilterJobsManual(t *testing.T) {
 		}
 	})
 }
+
+func TestHostsFor(t *testing.T) {
+	hosts := []config.Host{{Name: "web"}, {Name: "db"}, {Name: "nas"}}
+
+	t.Run("unique hosts in hosts order", func(t *testing.T) {
+		jobs := []config.Job{
+			{Name: "postgres", Host: "db"},
+			{Name: "caddy", Host: "web"},
+			{Name: "grafana", Host: "web"},
+			{Name: "notes", Host: config.LocalHost},
+		}
+		got := HostsFor(jobs, hosts)
+		if len(got) != 2 || got[0].Name != "web" || got[1].Name != "db" {
+			t.Fatalf("got %v, want [web db]", got)
+		}
+	})
+
+	t.Run("local jobs need no hosts", func(t *testing.T) {
+		got := HostsFor([]config.Job{{Name: "notes", Host: config.LocalHost}}, hosts)
+		if len(got) != 0 {
+			t.Fatalf("got %v, want none", got)
+		}
+	})
+}

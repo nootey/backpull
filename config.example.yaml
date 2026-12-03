@@ -1,8 +1,11 @@
-ssh: # omit entirely if every job is local
-  host: <IP>
-  user: <USER>
-  port: 22
-  key_file: ~/.ssh/id_ed25519 # omit to use ssh-agent
+# SSH servers that remote jobs run on; omit entirely if every job is local
+hosts:
+  - name: <HOST-NAME> # jobs refer to the host by this name
+    host: <IP>
+    user: <USER>
+    port: 22 # default: 22
+    key_file: ~/.ssh/id_ed25519 # omit to use ssh-agent
+  # ...
 
 log:
   level: info # debug | info | warn | error (default: info)
@@ -14,11 +17,12 @@ destination: <PATH>
 output_path: <PATH>
 
 # each job runs a command and captures its stdout into
-# <destination>/<timestamp>/<name>/<output>; jobs run on the remote host
-# unless marked `local: true`, which runs them on this machine
+# <destination>/<timestamp>/<name>/<output>; each job runs on the host it
+# names, or on this machine with `host: local`
 jobs:
   # SSH
   - name: <NAME>
+    host: <HOST-NAME> # required on every job: a hosts name, or local
     command: docker exec <CONTAINER> pg_dump -U postgres <DB-NAME>
     output: <FILENAME>.<EXT>
     timeout: 2m # per-job limit, e.g. "90s", "30m", "2h" (default: 2m, max: 12h)
@@ -29,7 +33,7 @@ jobs:
 
   # Local
   - name: <NAME>
-    local: true
+    host: local
     command: tar -czf - -C <PATH> <FILE>
     output: "{date}.tar.gz"
     output_dir: "{output_path}/<PATH>/{year}"

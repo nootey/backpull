@@ -18,6 +18,21 @@ func Expand(s string, now time.Time) string {
 	return s
 }
 
+// HostsFor returns the hosts that jobs run on, in the order of hosts.
+func HostsFor(jobs []config.Job, hosts []config.Host) []config.Host {
+	used := make(map[string]bool)
+	for _, j := range jobs {
+		used[j.Host] = true
+	}
+	var selected []config.Host
+	for _, h := range hosts {
+		if used[h.Name] {
+			selected = append(selected, h)
+		}
+	}
+	return selected
+}
+
 func FilterJobs(jobs []config.Job, only string) ([]config.Job, error) {
 	if only == "" {
 		var selected []config.Job

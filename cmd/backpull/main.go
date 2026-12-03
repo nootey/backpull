@@ -49,12 +49,16 @@ func run(cfgPath, only string, dryRun bool) error {
 		jobs[i].OutputDir = util.Expand(jobs[i].OutputDir, now)
 	}
 
-	needsSSH := config.HasRemoteJobs(jobs)
+	hosts := util.HostsFor(jobs, cfg.Hosts)
 
 	if dryRun {
 		out := store.NewRun(cfg.Destination, now)
-		if needsSSH {
-			fmt.Printf("dry run: %d job(s), remote ones on %s@%s:%d\n", len(jobs), cfg.SSH.User, cfg.SSH.Host, cfg.SSH.Port)
+		where := map[string]string{config.LocalHost: config.LocalHost}
+		for _, h := range hosts {
+			where[h.Name] = fmt.Sprintf("%s: %s@%s:%d", h.Name, h.User, h.Host, h.Port)
+		}
+		if len(hosts) > 0 {
+			fmt.Printf("dry run: %d job(s), remote ones on %d host(s)\n", len(jobs), len(hosts))
 		} else {
 			fmt.Printf("dry run: %d job(s), all local\n", len(jobs))
 		}
@@ -63,11 +67,7 @@ func run(cfgPath, only string, dryRun bool) error {
 			if j.OutputDir != "" {
 				path = filepath.Join(j.OutputDir, j.Output)
 			}
-			where := "remote"
-			if j.Local {
-				where = "local"
-			}
-			fmt.Printf("  %s [%s]\n    command: %s\n    output:  %s\n", j.Name, where, j.Command, path)
+			fmt.Printf("  %s [%s]\n    command: %s\n    output:  %s\n", j.Name, where[j.Host], j.Command, path)
 		}
 		return nil
 	}
@@ -81,16 +81,29 @@ func run(cfgPath, only string, dryRun bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	var remote job.CommandRunner
-	if needsSSH {
-		logger.Info("connecting", zap.String("host", cfg.SSH.Host), zap.String("user", cfg.SSH.User), zap.Int("port", cfg.SSH.Port))
-		client, err := sshclient.Connect(logger, cfg.SSH)
-		if err != nil {
+	// connect to every host before the first job, so passphrase prompts come
+	// at the start
+	clients := make(map[string]*sshclient.Client, len(hosts))
+	connErrs := make(map[string]error)
+	defer func() {
+		for _, c := range clients {
+			_ = c.Close()
+		}
+	}()
+	dialer := sshclient.NewDialer(logger)
+	for _, h := range hosts {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		defer func() { _ = client.Close() }()
-		logger.Info("connected")
-		remote = client
+		logger.Info("connecting", zap.String("host", h.Name), zap.String("address", h.Host), zap.String("user", h.User), zap.Int("port", h.Port))
+		client, err := dialer.Connect(h)
+		if err != nil {
+			logger.Error("connect failed", zap.String("host", h.Name), zap.Error(err))
+			connErrs[h.Name] = err
+			continue
+		}
+		logger.Info("connected", zap.String("host", h.Name))
+		clients[h.Name] = client
 	}
 	local := localclient.New(logger)
 
@@ -113,13 +126,19 @@ func run(cfgPath, only string, dryRun bool) error {
 	start := time.Now()
 	var results []result
 	for _, j := range jobs {
-		runner := remote
-		if j.Local {
-			runner = local
+		jobLog := logger.With(zap.String("host", j.Host))
+		var err error
+		client, connected := clients[j.Host]
+		switch {
+		case j.Host == config.LocalHost:
+			err = job.Run(ctx, jobLog, local, out, j)
+		case connected:
+			err = job.Run(ctx, jobLog, client, out, j)
+		default:
+			err = fmt.Errorf("host %q is not connected: %w", j.Host, connErrs[j.Host])
 		}
-		err := job.Run(ctx, logger, runner, out, j)
 		if err != nil {
-			logger.Error("job failed", zap.String("job", j.Name), zap.Error(err))
+			jobLog.Error("job failed", zap.String("job", j.Name), zap.Error(err))
 		}
 		results = append(results, result{name: j.Name, err: err})
 		if err != nil && ctx.Err() != nil {

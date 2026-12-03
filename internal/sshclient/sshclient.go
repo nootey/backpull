@@ -31,25 +31,37 @@ type Client struct {
 	log  *zap.Logger
 }
 
-func Connect(log *zap.Logger, cfg config.SSH) (*Client, error) {
+// Dialer connects to hosts. It keeps each key it parses, so hosts that share
+// an encrypted key_file ask for its passphrase once per run.
+type Dialer struct {
+	log     *zap.Logger
+	signers map[string]ssh.Signer
+}
+
+func NewDialer(log *zap.Logger) *Dialer {
+	return &Dialer{log: log, signers: make(map[string]ssh.Signer)}
+}
+
+func (d *Dialer) Connect(cfg config.Host) (*Client, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	return connect(log, cfg, filepath.Join(home, ".ssh", "known_hosts"))
+	return d.connect(cfg, filepath.Join(home, ".ssh", "known_hosts"))
 }
 
-func connect(log *zap.Logger, cfg config.SSH, knownHostsPath string) (*Client, error) {
+func (d *Dialer) connect(cfg config.Host, knownHostsPath string) (*Client, error) {
 	hostKeys, err := skeemakh.NewDB(knownHostsPath)
 	if err != nil {
 		return nil, fmt.Errorf("loading known_hosts: %w", err)
 	}
 
-	auth, err := authMethod(cfg.KeyFile)
+	auth, err := d.authMethod(cfg.KeyFile)
 	if err != nil {
 		return nil, err
 	}
 
+	log := d.log.With(zap.String("host", cfg.Name))
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	log.Debug("dialing", zap.String("addr", addr), zap.String("user", cfg.User))
 	conn, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
@@ -120,9 +132,12 @@ func (c *Client) RunCommand(ctx context.Context, command string, stdout io.Write
 	}
 }
 
-func authMethod(keyFile string) (ssh.AuthMethod, error) {
+func (d *Dialer) authMethod(keyFile string) (ssh.AuthMethod, error) {
 	if keyFile != "" {
 		path := expandHome(keyFile)
+		if signer, ok := d.signers[path]; ok {
+			return ssh.PublicKeys(signer), nil
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("reading key file: %w", err)
@@ -142,6 +157,7 @@ func authMethod(keyFile string) (ssh.AuthMethod, error) {
 				return nil, fmt.Errorf("decrypting key %s: %w", path, err)
 			}
 		}
+		d.signers[path] = signer
 		return ssh.PublicKeys(signer), nil
 	}
 
